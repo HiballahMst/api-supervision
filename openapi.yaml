@@ -1,0 +1,206 @@
+openapi: 3.0.3
+info:
+  title: API de supervision d'une machine
+  version: 1.0.0
+  description: |
+    Consulte l'etat reel de la machine locale (OS, processeurs, disque) et gere
+    des processus de test demarres uniquement par cette API.
+    Les actions qui modifient la machine (POST, DELETE) exigent l'en-tete X-Admin-Key.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Execution locale uniquement
+
+components:
+  securitySchemes:
+    AdminKey:
+      type: apiKey
+      in: header
+      name: X-Admin-Key
+      description: Cle d'administration (par defaut "demo-local", variable ADMIN_TOKEN).
+
+  parameters:
+    WorkerId:
+      name: id
+      in: path
+      required: true
+      description: Identifiant de 8 caracteres renvoye a la creation du worker.
+      schema:
+        type: string
+        example: a1b2c3d4
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Code d'erreur stable, lisible par un programme.
+          example: not_found
+        message:
+          type: string
+          description: Explication lisible par un humain.
+          example: Worker introuvable
+    SystemInfo:
+      type: object
+      properties:
+        os: { type: string, example: Windows }
+        osVersion: { type: string, example: "11" }
+        logicalCpuCount: { type: integer, example: 16 }
+    DiskInfo:
+      type: object
+      description: Disque qui contient le projet, valeurs en octets.
+      properties:
+        totalBytes: { type: integer, example: 1023004372992 }
+        usedBytes: { type: integer, example: 175515254784 }
+        freeBytes: { type: integer, example: 847489118208 }
+    Worker:
+      type: object
+      properties:
+        id: { type: string, example: a1b2c3d4 }
+        name: { type: string, example: demo }
+        pid: { type: integer, description: PID reel du processus sur la machine, example: 14772 }
+        status: { type: string, enum: [running, stopped], example: running }
+    WorkerList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Worker" }
+    WorkerCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,30}$"
+          example: demo
+
+  responses:
+    BadJson:
+      description: "Corps invalide : JSON mal forme (invalid_json), champ name absent (invalid_body) ou nom refuse (invalid_name)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            invalid_name: { value: { error: invalid_name, message: Nom invalide } }
+            invalid_body: { value: { error: invalid_body, message: Champ name obligatoire } }
+            invalid_json: { value: { error: invalid_json, message: JSON invalide } }
+    Unauthorized:
+      description: Cle X-Admin-Key absente ou incorrecte
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: unauthorized, message: Cle invalide }
+    NotFound:
+      description: Ressource introuvable
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: not_found, message: Worker introuvable }
+    TooLarge:
+      description: Corps de requete superieur a 4096 octets
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: too_large, message: Corps trop volumineux }
+    UnsupportedMedia:
+      description: Corps envoye sans Content-Type application/json
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: unsupported_media_type, message: JSON attendu }
+
+paths:
+  /health:
+    get:
+      summary: Verifier que l'API repond
+      responses:
+        "200":
+          description: API disponible
+          content:
+            application/json:
+              example: { status: ok }
+
+  /api/system:
+    get:
+      summary: Lire les informations de la machine
+      responses:
+        "200":
+          description: Informations renvoyees
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemInfo" }
+
+  /api/system/disk:
+    get:
+      summary: Lire l'espace disque
+      responses:
+        "200":
+          description: Espace disque en octets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiskInfo" }
+
+  /api/workers:
+    get:
+      summary: Lister les processus geres par l'API
+      responses:
+        "200":
+          description: Liste (eventuellement vide)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkerList" }
+    post:
+      summary: Demarrer un processus de test autorise
+      description: Lance demo_worker.py. Deux workers actifs au maximum.
+      security:
+        - AdminKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkerCreate" }
+      responses:
+        "201":
+          description: Processus demarre
+          headers:
+            Location:
+              description: Adresse de la nouvelle ressource
+              schema: { type: string, example: /api/workers/a1b2c3d4 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Worker" }
+        "400": { $ref: "#/components/responses/BadJson" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: Limite de deux workers actifs atteinte
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: worker_limit, message: Limite atteinte }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMedia" }
+
+  /api/workers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/WorkerId"
+    get:
+      summary: Lire l'etat d'un worker
+      responses:
+        "200":
+          description: Worker trouve
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Worker" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Arreter un worker
+      description: Arrete le processus (terminate, puis kill apres 3 s) et retire la ressource.
+      security:
+        - AdminKey: []
+      responses:
+        "204":
+          description: Worker arrete, aucun corps de reponse
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
